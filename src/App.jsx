@@ -1517,8 +1517,23 @@ function DataProvider({ children }) {
     }
   }
 
+  // Commentaire / réaction : passent par des fonctions sécurisées côté base, car la policy UPDATE
+  // de la table retex est réservée à l'auteur et aux admins (un PATCH d'un autre utilisateur
+  // renvoyait 204 sans rien enregistrer).
+  async function addRetexComment(id, author, text) {
+    const c = await supaFetch("/rpc/retex_add_comment", "POST", { p_id: id, p_text: text, p_author: author || "" });
+    setStore(prev => ({ ...prev, retex: prev.retex.map(x => x.id === id ? { ...x, comments: [...(x.comments||[]), c] } : x) }));
+    return c;
+  }
+
+  async function toggleRetexReaction(id, emoji) {
+    const r = await supaFetch("/rpc/retex_toggle_reaction", "POST", { p_id: id, p_emoji: emoji });
+    setStore(prev => ({ ...prev, retex: prev.retex.map(x => x.id === id ? { ...x, reactions: r.reactions || {}, reactionsBy: r.reactionsBy || [] } : x) }));
+    return r;
+  }
+
   return (
-    <DataCtx.Provider value={{ store, loadAll, addItem, removeItem, updateItem, addRetexItem, removeRetexItem, updateRetex }}>
+    <DataCtx.Provider value={{ store, loadAll, addItem, removeItem, updateItem, addRetexItem, removeRetexItem, updateRetex, addRetexComment, toggleRetexReaction }}>
       {children}
     </DataCtx.Provider>
   );
@@ -5430,9 +5445,10 @@ function RetexDetail({ item, onBack, onReaction, onComment, onDeleteComment, onS
     return `Il y a ${Math.floor(d/86400)} j`;
   }
 
-  function handleComment() {
+  async function handleComment() {
     if(!commentText.trim()) return;
-    onComment(item.id, commentAuthor||"Anonyme", commentText);
+    const ok = await onComment(item.id, commentAuthor||"Anonyme", commentText);
+    if(ok === false) return; // échec : on garde le texte saisi pour réessayer
     setCommentText(""); setCommentAuthor(""); setShowCommentForm(false);
   }
 
@@ -5697,7 +5713,7 @@ function RetexDetail({ item, onBack, onReaction, onComment, onDeleteComment, onS
 function RetexScreen({ deepLinkId, onBack, pushNotif, onNav }) {
   const C = useC();
   const { profile } = useAuth();
-  const { store, addRetexItem, removeRetexItem, updateRetex } = useData();
+  const { store, addRetexItem, removeRetexItem, updateRetex, addRetexComment, toggleRetexReaction } = useData();
   const items = [...(store.retex||[])].sort((a,b)=>{
     // Trier par ordre de publication : le plus récent en premier
     const ta = a.ts || (a.created_at ? new Date(a.created_at).getTime() : 0);
@@ -5718,32 +5734,26 @@ function RetexScreen({ deepLinkId, onBack, pushNotif, onNav }) {
   async function toggleReaction(id, emoji) {
     const item = items.find(x=>x.id===id);
     if(!item) return;
-    const myId = profile?.id || null;
-    const reactions = {...(item.reactions||{})};
-    const reactionsBy = [...(item.reactionsBy||[])];
-    const already = myId && reactionsBy.some(r => r.userId===myId && r.emoji===emoji);
-
-    if (already) {
-      // Retirer ma réaction
-      reactions[emoji] = Math.max(0, (reactions[emoji]||0) - 1);
-      if(reactions[emoji]<=0) delete reactions[emoji];
-      const idx = reactionsBy.findIndex(r => r.userId===myId && r.emoji===emoji);
-      if (idx >= 0) reactionsBy.splice(idx, 1);
-    } else {
-      // Ajouter ma réaction
-      reactions[emoji] = (reactions[emoji]||0) + 1;
-      if (myId) reactionsBy.push({ userId: myId, emoji });
+    try {
+      await toggleRetexReaction(id, emoji);
+    } catch(e) {
+      console.error("toggleReaction", e);
+      alert("La réaction n'a pas pu être enregistrée : " + e.message);
     }
-    await updateRetex({...item, reactions, reactionsBy});
   }
 
   async function addComment(id, author, text) {
     const item = items.find(x=>x.id===id);
     if(!item) return;
     const myId = profile?.id || null;
-    const comment = {id:Date.now(), author, text, ts:Date.now(), userId: myId};
-    const newComments = [...(item.comments||[]), comment];
-    await updateRetex({...item, comments:newComments});
+    // Enregistrement du commentaire : si ça échoue, on le dit et on ne notifie personne
+    try {
+      await addRetexComment(id, author, text);
+    } catch(e) {
+      console.error("addComment", e);
+      alert("Le commentaire n'a pas pu être enregistré : " + e.message + "\nVotre texte est conservé, réessayez.");
+      return false;
+    }
 
     // Notifier tous les participants précédents (commentaires + réactions avec userId connu),
     // sauf soi-même. Les anciens commentaires sans userId ne peuvent pas être notifiés.
@@ -5766,6 +5776,7 @@ function RetexScreen({ deepLinkId, onBack, pushNotif, onNav }) {
         });
       }
     }
+    return true;
   }
 
   async function deleteComment(id, commentId) {
