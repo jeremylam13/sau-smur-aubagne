@@ -31334,6 +31334,7 @@ function PediaDoseCardINInner({ medic, poids }) {
   const C = useC();
   const color = medic.color || "#7C3AED";
   const ESPACE_MORT = 0.1;
+  if (!poids) return <PediaDoseCardPreview medic={medic}/>;
 
   // Concentration selon poids (Sufentanil seulement)
   const conc = medic.concPetit
@@ -31888,13 +31889,6 @@ function PediaStriadyneCard({ medic, poids, color }) {
 function PediaDoseCardPreview({ medic }) {
   const C = useC();
   const color = medic.color || "#0EA5E9";
-  // Affiche la formule au poids quand elle existe et que ce n'est pas une dose fixe
-  const hasWeightFormula = !medic.isDoseFixe && medic.doseMin != null && medic.doseMax != null;
-  const formuleTexte = hasWeightFormula
-    ? (medic.doseMin === medic.doseMax
-        ? `${medic.doseMin} ${medic.unite || "mg"}/kg`
-        : `${medic.doseMin} à ${medic.doseMax} ${medic.unite || "mg"}/kg`)
-    : null;
   return (
     <div style={{background:C.white, border:`1.5px dashed ${C.border}`, borderRadius:14, padding:"14px 16px", marginBottom:10}}>
       <div style={{display:"flex", justifyContent:"space-between", alignItems:"flex-start", gap:8, marginBottom:4}}>
@@ -31905,15 +31899,7 @@ function PediaDoseCardPreview({ medic }) {
         {medic.voie && <span style={{fontSize:10, fontWeight:800, color, background:color+"18", borderRadius:6, padding:"3px 8px", flexShrink:0}}>{medic.voie}</span>}
       </div>
       {medic.indication && <div style={{fontSize:11, color:C.sub, marginBottom:8}}>{medic.indication}</div>}
-      {formuleTexte && (
-        <div style={{marginBottom:8}}>
-          <div style={{fontSize:10, color:C.sub, fontWeight:700}}>POSOLOGIE</div>
-          <div style={{fontSize:20, fontWeight:900, color:C.text}}>{formuleTexte}</div>
-        </div>
-      )}
-      <div style={{background:color+"12", border:`1px solid ${color}44`, borderRadius:10, padding:"9px 11px", fontSize:11.5, color:C.sub, fontStyle:"italic"}}>
-        {hasWeightFormula ? "Saisissez le poids (ou l'âge) ci-dessus pour calculer la dose exacte." : "Saisissez le poids (ou l'âge) ci-dessus pour afficher la dose."}
-      </div>
+      <DoseSansPoidsBlock medic={medic} color={color} hint="Saisissez le poids (ou l'âge) ci-dessus pour calculer la dose exacte."/>
     </div>
   );
 }
@@ -32356,8 +32342,8 @@ function PediaDoses({ onBack, deepLinkId, initialPoids }) {
       )}
 
       {!poidsEff && !q && (
-        <div style={{textAlign:"center", padding:"24px 20px", color:C.sub, fontSize:13}}>
-          Saisissez {mode==="poids" ? "le poids" : "l'âge"} pour voir les doses calculées
+        <div style={{textAlign:"center", padding:"0 12px 12px", color:C.sub, fontSize:12}}>
+          Posologies affichées sans poids — saisissez {mode==="poids" ? "le poids" : "l'âge"} pour obtenir la dose calculée.
         </div>
       )}
 
@@ -32384,8 +32370,8 @@ function PediaDoses({ onBack, deepLinkId, initialPoids }) {
         )
       ) : (
 
-      /* Médicaments groupés par catégorie (comportement normal, sans recherche) */
-      poidsEff && (
+      /* Médicaments groupés par catégorie (avec ou sans poids : sans poids, la posologie s'affiche sans calcul) */
+      (
         loading ? (
           <div style={{textAlign:"center", padding:20, color:C.sub}}>Chargement...</div>
         ) : grouped.length === 0 ? (
@@ -34752,16 +34738,49 @@ function CalcAdulteDoseFixeCard({ medic, poids, color }) {
 
 // Aperçu d'un médicament SANS calcul de dose (le poids n'a pas encore été saisi) —
 // affiche juste le nom/indication/préparation, invite à saisir le poids pour le calcul.
+// ── Posologie affichée SANS poids (calcul de doses adulte et pédiatrique) ─────────────
+// Utilise uniquement les données déjà validées de chaque médicament : formule au poids,
+// dose fixe, libellé de posologie, et texte « remarques » de la fiche.
+function posologieSansPoids(medic) {
+  let formule = null;
+  const u = medic.unite || "mg";
+  if (medic.isFixedDose && medic.doseMin != null) {
+    formule = (medic.doseMin === medic.doseMax || medic.doseMax == null ? `${medic.doseMin} ${u}` : `${medic.doseMin} à ${medic.doseMax} ${u}`) + " (dose fixe)";
+  } else if (!medic.isDoseFixe && medic.doseMin != null && medic.doseMax != null) {
+    const suffixe = medic.isPerHour ? "/kg/h" : "/kg";
+    formule = medic.doseMin === medic.doseMax ? `${medic.doseMin} ${u}${suffixe}` : `${medic.doseMin} à ${medic.doseMax} ${u}${suffixe}`;
+  } else if (medic.posologieLabel) {
+    formule = medic.posologieLabel;
+  }
+  return { formule, remarques: medic.remarques || null, auPoids: !!formule && !String(formule).includes("dose fixe") };
+}
+
+function DoseSansPoidsBlock({ medic, color, hint }) {
+  const C = useC();
+  const { formule, remarques, auPoids } = posologieSansPoids(medic);
+  return (
+    <div>
+      {formule && (
+        <div style={{marginBottom:8}}>
+          <div style={{fontSize:10, color:C.sub, fontWeight:700}}>POSOLOGIE</div>
+          <div style={{fontSize:20, fontWeight:900, color:C.text}}>{formule}</div>
+        </div>
+      )}
+      {remarques && (
+        <div style={{fontSize:12, color:C.text, lineHeight:1.55, marginBottom:8, whiteSpace:"pre-wrap"}}>{remarques}</div>
+      )}
+      {auPoids && (
+        <div style={{background:color+"12", border:`1px solid ${color}44`, borderRadius:10, padding:"8px 11px", fontSize:11, color:C.sub, fontStyle:"italic"}}>
+          {hint}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function CalcAdulteCardPreview({ medic }) {
   const C = useC();
   const color = medic.color || "#0EA5E9";
-  // Affiche la formule au poids (mg/kg) quand elle existe et que ce n'est pas une dose fixe
-  const hasWeightFormula = !medic.isDoseFixe && medic.doseMin != null && medic.doseMax != null;
-  const formuleTexte = hasWeightFormula
-    ? (medic.doseMin === medic.doseMax
-        ? `${medic.doseMin} ${medic.unite || "mg"}/kg`
-        : `${medic.doseMin} à ${medic.doseMax} ${medic.unite || "mg"}/kg`)
-    : null;
   return (
     <div style={{background:C.white, border:`1.5px dashed ${C.border}`, borderRadius:14, padding:"14px 16px", marginBottom:10}}>
       <div style={{display:"flex", justifyContent:"space-between", alignItems:"flex-start", gap:8, marginBottom:4}}>
@@ -34772,15 +34791,7 @@ function CalcAdulteCardPreview({ medic }) {
         {medic.voie && <span style={{fontSize:10, fontWeight:800, color, background:color+"18", borderRadius:6, padding:"3px 8px", flexShrink:0}}>{medic.voie}</span>}
       </div>
       {medic.indication && <div style={{fontSize:11, color:C.sub, marginBottom:8}}>{medic.indication}</div>}
-      {formuleTexte && (
-        <div style={{marginBottom:8}}>
-          <div style={{fontSize:10, color:C.sub, fontWeight:700}}>POSOLOGIE</div>
-          <div style={{fontSize:20, fontWeight:900, color:C.text}}>{formuleTexte}</div>
-        </div>
-      )}
-      <div style={{background:color+"12", border:`1px solid ${color}44`, borderRadius:10, padding:"9px 11px", fontSize:11.5, color:C.sub, fontStyle:"italic"}}>
-        {hasWeightFormula ? "Saisissez le poids ci-dessus pour calculer la dose exacte." : "Saisissez le poids ci-dessus pour afficher la dose."}
-      </div>
+      <DoseSansPoidsBlock medic={medic} color={color} hint="Saisissez le poids ci-dessus pour calculer la dose exacte."/>
     </div>
   );
 }
@@ -34811,8 +34822,10 @@ function CalcAdulteCardInner({ medic, poids }) {
   const C = useC();
   const color = medic.color || "#0EA5E9";
 
-  // Sans poids : aperçu simple, sans calcul (évite les NaN dans les cartes spéciales)
-  if (!poids) {
+  // Sans poids : posologie (formule, dose fixe, remarques) sans calcul — évite les NaN dans les cartes spéciales.
+  // Les doses fixes sans variante calculée au poids s'affichent en carte complète.
+  const doseFixeIndependantePoids = medic.isDoseFixe && !(medic.variantes || []).some(v => v.mgKgHMin != null || v.mgKgUnique != null || v.mgKgUniqueMin != null);
+  if (!poids && !doseFixeIndependantePoids) {
     return <CalcAdulteCardPreview medic={medic}/>;
   }
 
@@ -35202,13 +35215,13 @@ function CalcAdulteScreen({ onBack, deepLinkId }) {
             ))}
           </div>
         )
-      ) : !poidsNum ? (
-        <div style={{textAlign:"center", padding:"24px 20px", color:C.sub}}>
-          <div style={{fontSize:36, marginBottom:8}}>⚖️</div>
-          <div style={{fontSize:13, fontWeight:600}}>Saisissez le poids pour voir les doses</div>
-        </div>
-      ) : poidsNum < 50 ? null : (
+      ) : (poidsNum && poidsNum < 50) ? null : (
         <div>
+          {!poidsNum && (
+            <div style={{textAlign:"center", padding:"0 12px 12px", color:C.sub, fontSize:12}}>
+              Posologies affichées sans poids — saisissez le poids pour obtenir la dose calculée.
+            </div>
+          )}
           {CALC_ADULTE_CATS.map(cat => {
             const meds = CALC_ADULTE_MEDICAMENTS.filter(m => m.cat === cat.key)
               .sort((a,b) => (a.nom||"").localeCompare(b.nom||"", 'fr', {sensitivity:'base'}));
