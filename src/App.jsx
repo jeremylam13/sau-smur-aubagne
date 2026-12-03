@@ -2730,42 +2730,7 @@ function HomeScreen({onNav}) {
             ))}
           </div>
 
-          {/* ── Favoris — 3 derniers ── */}
-          {favoris.length > 0 && (
-            <div style={{marginBottom:20}}>
-              <div style={{display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:10}}>
-                <div style={{fontSize:13, fontWeight:800, color:C.navy, letterSpacing:.5}}>⭐ FAVORIS</div>
-                {favoris.length > 3 && (
-                  <button onClick={()=>onNav("favoris")} style={{background:"none", border:"none", cursor:"pointer", fontSize:11, fontWeight:700, color:C.blue}}>
-                    Voir tous ({favoris.length}) →
-                  </button>
-                )}
-              </div>
-              <div style={{display:"flex", flexDirection:"column", gap:8}}>
-                {favoris.slice(0, 3).map(f => (
-                  <button key={f.key} onClick={()=>onNav(f.nav, f)}
-                    style={{background:C.white, border:`1px solid ${C.border}`,
-                      borderLeft:`4px solid ${f.color}`,
-                      borderRadius:14, padding:"12px 14px", cursor:"pointer",
-                      textAlign:"left", display:"flex", alignItems:"center", gap:12}}>
-                    <div style={{background:f.color+"22", borderRadius:10,
-                      width:38, height:38, display:"flex", alignItems:"center",
-                      justifyContent:"center", fontSize:20, flexShrink:0}}>
-                      {renderShortcutIcon(f.icon, 20, "#0891B2")}
-                    </div>
-                    <div style={{flex:1, minWidth:0}}>
-                      <div style={{fontSize:13, fontWeight:700, color:C.text,
-                        whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis"}}>
-                        {f.title}
-                      </div>
-                      <div style={{fontSize:10, color:C.sub, marginTop:2, textTransform:"capitalize"}}>{f.type}</div>
-                    </div>
-                    <span style={{color:"#F59E0B", fontSize:16}}>★</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
+          {/* Favoris : visibles uniquement dans l'onglet/écran Favoris (plus sur l'accueil) */}
 
           {/* ── Widget Saviez-vous (RETEX) ── */}
           <ProchainementWidget onNav={onNav}/>
@@ -43198,7 +43163,6 @@ function AppInner() {
     {id:"dilutions",  icon:"💉", label:"Dilutions"},
     {id:"calcChoix",  icon:"⚖️",  label:"Calc doses"},
     {id:"scores",     icon:"🧮", label:"Scores"},
-    {id:"annuaire",   icon:"📒", label:"Contacts", hideForConsultatif:true},
   ].filter(t => !t.hideForConsultatif || role !== "consultatif");
 
   const contentRef = React.useRef(null);
