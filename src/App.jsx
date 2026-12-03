@@ -2366,6 +2366,14 @@ function GlobalSearch({query, allData, onNav, onClose}) {
         title:c.title, sub:c.type||"Imagerie", nav:"imagerie", id:c.id});
   });
 
+  // Prise en charge thérapeutique
+  FICHES_INDEX.forEach(f=>{
+    const hay=[f.titre,f.sousTitre,f.categorie,...(f.aliases||[])].filter(Boolean).join(" ");
+    if(matchSearch(hay, query))
+      results.push({type:"fiche", icon:"🩺", color:"#B42318", bg:"#FBE3E3",
+        title:f.titre, sub:"Prise en charge · "+f.categorie, nav:"fiches", id:f.id});
+  });
+
   // Scores
   (allData.scores||[]).forEach(s=>{
     const hay=[s.title,s.subtitle,...(Array.isArray(s.tags)?s.tags:[])].filter(Boolean).join(" ");
@@ -2429,6 +2437,7 @@ function GlobalSearch({query, allData, onNav, onClose}) {
   // Regroupement par catégorie — ordre pensé pour l'usage clinique (le plus
   // souvent cherché en premier), plutôt qu'une liste plate mélangeant tout.
   const CATEGORY_ORDER = [
+    {type:"fiche",        label:"Prise en charge thérapeutique"},
     {type:"geste",        label:"Gestes urgents"},
     {type:"dilution",     label:"Dilutions"},
     {type:"antibioguide", label:"Antibioguide"},
@@ -2533,6 +2542,7 @@ function HomeScreen({onNav}) {
 
   const shortcuts = [
     // ── Ligne 1 ──
+    {id:"fiches",     icon:"🩺", label:"Prise en charge",   color:"#B42318", bg:"#FBE3E3"},
     {id:"calcChoix",  icon:"⚖️",  label:"Calcul de doses",   color:"#0891B2", bg:"#CFFAFE"},
     {id:"scores",     icon:"🧮", label:"Scores",            color:"#0D9488", bg:"#CCFBF1"},
     {id:"dilutions",  icon:"💉", label:"Dilutions",         color:"#E05260", bg:"#FDF0F1"},
@@ -3065,6 +3075,27 @@ function normSearch(str) {
 // Vérifie que TOUS les mots de la requête apparaissent dans le texte (peu importe l'ordre
 // et la ponctuation autour). Insensible aux accents et à la casse.
 // Ex : matchSearch("Kétamine (low dose — analgésie)", "ketamine low dose") → true
+// ─── Prise en charge thérapeutique (module chargé à la demande) ───────────────
+const FichesScreenLazy = React.lazy(() => import("./fichesTherapeutiques.js").then(m => ({ default: m.FichesScreen })));
+// Liste légère des fiches pour la recherche de l'accueil (le module complet n'est chargé qu'à l'ouverture)
+const FICHES_INDEX = [{"id": "eme", "titre": "État de mal épileptique", "sousTitre": "Adulte · crise tonico-clonique généralisée · SAU / SMUR", "categorie": "Neuro", "icone": "🧠", "aliases": ["EME", "état de mal", "etat de mal epileptique", "convulsions", "crise convulsive", "épilepsie", "crise tonico-clonique"]}, {"id": "anaphylaxie", "titre": "Anaphylaxie", "sousTitre": "Adulte · réaction allergique sévère · SAU / SMUR", "categorie": "Allergie", "icone": "⚠️", "aliases": ["anaphylaxie", "choc anaphylactique", "allergie", "réaction allergique", "adrénaline", "oedème de Quincke"]}, {"id": "arret-cardiaque", "titre": "Arrêt cardiaque", "sousTitre": "Adulte · réanimation spécialisée · SAU / SMUR", "categorie": "Cardio", "icone": "🫀", "aliases": ["ACR", "ACA", "arrêt cardio-respiratoire", "RCP", "FV", "asystolie", "réanimation cardio-pulmonaire", "massage cardiaque"]}, {"id": "fibrillation-auriculaire", "titre": "Fibrillation auriculaire", "sousTitre": "Adulte · SAU / SMUR", "categorie": "Cardio", "icone": "🫀", "aliases": ["FA", "AF", "ACFA", "arythmie", "fibrillation", "cardioversion"]}, {"id": "asthme", "titre": "Asthme aigu grave", "sousTitre": "Adulte · exacerbation sévère d'asthme · SAU / SMUR", "categorie": "Respiratoire", "icone": "🫁", "aliases": ["AAG", "asthme aigu grave", "crise d'asthme", "exacerbation d'asthme", "bronchospasme", "asthme"]}, {"id": "bpco", "titre": "Exacerbation de BPCO", "sousTitre": "Adulte · exacerbation aiguë de BPCO · SAU / SMUR", "categorie": "Respiratoire", "icone": "🫁", "aliases": ["BPCO", "exacerbation de BPCO", "décompensation de BPCO", "bronchopneumopathie chronique obstructive", "insuffisance respiratoire chronique", "hypercapnie", "VNI", "ventilation non invasive"]}, {"id": "oap", "titre": "Œdème aigu du poumon", "sousTitre": "Adulte · œdème aigu du poumon cardiogénique · SAU / SMUR", "categorie": "Cardio", "icone": "🫀", "aliases": ["OAP", "œdème aigu pulmonaire", "oedème aigu du poumon", "oedeme pulmonaire", "insuffisance cardiaque aiguë", "insuffisance cardiaque gauche", "choc cardiogénique", "dyspnée aiguë", "dérivé nitré", "Risordan", "furosémide", "Lasilix", "dobutamine", "noradrénaline", "VNI", "ventilation non invasive"]}, {"id": "ep", "titre": "Embolie pulmonaire", "sousTitre": "Adulte · diagnostic et prise en charge · SAU / SMUR", "categorie": "Cardio", "icone": "🫀", "aliases": ["EP", "embolie pulmonaire", "embolie", "PERC", "YEARS", "Wells", "D-dimères", "D dimères", "angioscanner", "scintigraphie V/Q", "TVP", "dyspnée aiguë", "douleur thoracique", "suspicion d'EP", "PESI", "sPESI", "Bova", "Hestia", "PERT", "thrombolyse", "alteplase", "Actilyse", "HBPM", "Lovenox", "enoxaparine", "tinzaparine", "héparine", "HNF", "AOD", "apixaban", "rivaroxaban", "anticoagulation", "noradrénaline", "dobutamine", "choc obstructif", "EP à risque intermédiaire", "EP grave"]}, {"id": "adc", "titre": "Acidocétose diabétique", "sousTitre": "Adulte · du diagnostic à la prise en charge · SAU / SMUR", "categorie": "Endocrino", "icone": "🧬", "aliases": ["ADC", "acidocétose", "acidocétose diabétique", "cétoacidose", "cétoacidose diabétique", "décompensation diabétique", "hyperglycémie", "cétonémie", "insuline", "NovoRapid", "diabète", "DT1", "SGLT2", "acidocétose euglycémique", "potassium", "Ringer lactate"]}, {"id": "isr", "titre": "Intubation en urgence", "sousTitre": "Adulte · hors bloc opératoire et hors soins critiques · SAU / SMUR", "categorie": "Respiratoire", "icone": "🫁", "aliases": ["intubation", "ISR", "séquence rapide", "intubation en séquence rapide", "induction", "curare", "étomidate", "kétamine", "succinylcholine", "rocuronium", "propofol", "midazolam", "sufentanil", "noradrénaline", "baby NA", "cricothyroïdotomie", "crico", "vidéolaryngoscope", "dispositif supra-glottique", "préoxygénation", "shock-index", "VNI", "intubation difficile"]}, {"id": "dysk", "titre": "Dyskaliémie", "sousTitre": "Adulte · hypokaliémie et hyperkaliémie · SAU", "categorie": "Endocrino", "icone": "🧬", "aliases": ["dyskaliémie", "dyskaliemie", "hypokaliémie", "hypokaliemie", "potassium", "kaliémie", "KCl", "Diffu-K", "chlorure de potassium", "magnésium", "sulfate de magnésium", "onde U", "hypokalémie", "hyperkaliémie", "hyperkaliemie", "hyperkalémie", "gluconate de calcium", "calcium", "insuline glucose", "salbutamol", "Kayexalate", "résine", "bicarbonate", "épuration extrarénale", "dialyse", "onde T pointue", "QRS large"]}, {"id": "hdh", "titre": "Hémorragie digestive haute", "sousTitre": "Adulte · SAU", "categorie": "Digestif", "icone": "🍽️", "aliases": ["octaplex", "hémorragie digestive", "hemorragie digestive haute", "HDH", "hématémèse", "hematemese", "méléna", "melena", "rectorragie", "saignement digestif", "varices œsophagiennes", "rupture de varices", "hypertension portale", "cirrhose", "ulcère", "ulcère gastroduodénal", "Mallory-Weiss", "Glasgow-Blatchford", "Forrest", "endoscopie", "octréotide", "érythromycine", "pantoprazole", "Kanokad", "PPSB", "TIPS"]}, {"id": "acg", "titre": "Hémorragie sous anticoagulant", "sousTitre": "Adulte · AVK, AOD, héparines, fondaparinux · SAU", "categorie": "Cardio", "icone": "🫀", "aliases": ["anticoagulant", "antagoniser", "antagonisation", "réversion", "hémorragie sous AVK", "hémorragie sous AOD", "AVK", "AOD", "apixaban", "Eliquis", "rivaroxaban", "Xarelto", "dabigatran", "Pradaxa", "idarucizumab", "Praxbind", "fondaparinux", "Arixtra", "héparine", "HNF", "HBPM", "protamine", "CCP", "Octaplex", "complexe prothrombinique", "vitamine K", "surdosage AVK", "INR", "acide tranexamique", "Exacyl", "charbon activé"]}];
+class FichesBoundary extends React.Component {
+  constructor(p){ super(p); this.state={err:false}; }
+  static getDerivedStateFromError(){ return {err:true}; }
+  render(){
+    if(!this.state.err) return this.props.children;
+    return (
+      <div style={{padding:24, textAlign:"center"}}>
+        <div style={{fontSize:32, marginBottom:8}}>📵</div>
+        <div style={{fontSize:14, fontWeight:700, marginBottom:6}}>Impossible de charger les fiches</div>
+        <div style={{fontSize:12, opacity:.7, marginBottom:14}}>Vérifie ta connexion, puis réessaie.</div>
+        <button onClick={()=>window.location.reload()} style={{padding:"8px 16px", borderRadius:10, border:"none", background:"#1A3A5C", color:"#fff", fontWeight:700, cursor:"pointer"}}>Recharger</button>
+        <button onClick={this.props.onBack} style={{marginLeft:8, padding:"8px 16px", borderRadius:10, border:"1px solid #CBD5E1", background:"#fff", cursor:"pointer"}}>Retour</button>
+      </div>
+    );
+  }
+}
+
 function matchSearch(haystack, query) {
   const h = normSearch(haystack);
   const words = normSearch(query).split(/\s+/).filter(Boolean);
@@ -42869,6 +42900,7 @@ const GUIDE_CATEGORIES = [
   {
     id:"decision", label:"Aide à la décision", icon:"🧭", color:"#0891B2", bg:"#CFFAFE",
     modules:[
+      { nav:"fiches", icon:"🩺", title:"Prise en charge thérapeutique", desc:"Des fiches pas à pas pour les urgences vitales (état de mal, anaphylaxie, arrêt cardiaque, EP, asthme, BPCO, OAP, hémorragies...) : un algorithme d'un coup d'œil, puis le détail, les doses calculées selon le poids et les sources." },
       { nav:"antibioguide", icon:"🦠", title:"Antibioguide", desc:"L'antibiothérapie probabiliste organe par organe et pathologie par pathologie : la bonne molécule, la bonne dose, la bonne durée, sans rouvrir un protocole PDF de 40 pages." },
       { nav:"scores", icon:"🧮", title:"Scores", desc:"Tous les scores cliniques du quotidien (Glasgow, CHA2DS2-VASc, qSOFA...) avec calcul automatique et interprétation immédiate." },
       { nav:"anomalies", icon:"🧪", title:"Anomalies biologiques", desc:"Du résultat biologique anormal à la conduite à tenir : dysnatrémie, dyskaliémie, dyscalcémie, gaz du sang, anémie, hyperglycémie, bilan hépatique, IRA, LCR. Un bilan rapide classe les urgences, les protocoles chiffrés rappellent les doses." },
@@ -43161,6 +43193,7 @@ function AppInner() {
 
   const tabs = [
     {id:"home",       icon:"🏠", label:"Accueil"},
+    {id:"fiches",     icon:"🩺", label:"Prise en charge"},
     {id:"gestes",     icon:"✂️",  label:"Gestes"},
     {id:"dilutions",  icon:"💉", label:"Dilutions"},
     {id:"calcChoix",  icon:"⚖️",  label:"Calc doses"},
@@ -43311,6 +43344,7 @@ function AppInner() {
         {screen==="echo"       && <EchoScreen key={"echo-"+navVersion} onBack={goBack}/>}
         {screen==="annuaire"   && <AnnuaireScreen key={"annuaire-"+navVersion} deepLinkId={deepLink} onBack={goBack}/>}
         {screen==="admin"      && <AdminScreen onNewItem={pushNotif} onBack={goBack}/>}
+        {screen==="fiches"     && <FichesBoundary key={"fiches-"+navVersion+"-"+(deepLink||"")} onBack={goBack}><React.Suspense fallback={<div style={{padding:40, textAlign:"center", color:theme.sub, fontSize:13}}>Chargement des fiches…</div>}><FichesScreenLazy onBack={goBack} initialSheetId={typeof deepLink==="string"?deepLink:null}/></React.Suspense></FichesBoundary>}
         {screen==="guide"      && <GuideScreen key={"guide-"+navVersion} onBack={goBack} onNav={navigate}/>}
       </div>
 
@@ -43329,7 +43363,7 @@ function AppInner() {
                 )
               )}
             </div>
-            <span style={{fontSize:9, fontWeight:screen===t.id?800:600, color:screen===t.id?theme.blue:theme.sub, letterSpacing:.3}}>{t.label}</span>
+            <span style={{fontSize:t.label.length>12?8:9, whiteSpace:"nowrap", fontWeight:screen===t.id?800:600, color:screen===t.id?theme.blue:theme.sub, letterSpacing:t.label.length>12?0:.3}}>{t.label}</span>
             {screen===t.id && <div style={{width:20, height:2, borderRadius:2, background:theme.blue, marginTop:1}}/>}
           </button>
         ))}
