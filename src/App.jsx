@@ -2949,6 +2949,7 @@ function ProchainementWidget({ onNav }) {
 function DerniersAjoutsWidget({ onNav }) {
   const C = useC();
   const { store } = useData();
+  const fv = useFichesValidation();
 
   // Modules avec config d'affichage
   const MODULE_CONFIG = {
@@ -2974,8 +2975,15 @@ function DerniersAjoutsWidget({ onNav }) {
         all.push({ title, module: cfg.label, icon: cfg.icon, color: cfg.color, bg: cfg.bg, nav: cfg.nav, id: x.id, ts: x.created_at });
       });
     }
+    // Fiches « Prise en charge » : création ou mise à jour de la validation (éditeur)
+    FICHES_INDEX.forEach(f => {
+      const r = fv[f.id];
+      if (!r || !r.updated_at) return;
+      all.push({ title: f.titre, module: "Prise en charge · " + (r.type === "creation" ? "Création" : "Mise à jour"),
+        icon: "🩺", color: "#B42318", bg: "#FBE3E3", nav: "fiches", id: f.id, ts: r.updated_at });
+    });
     return all.sort((a,b) => new Date(b.ts) - new Date(a.ts)).slice(0, 5);
-  }, [store]);
+  }, [store, fv]);
 
   if (!derniers.length) return null;
 
@@ -3030,16 +3038,6 @@ function DerniersAjoutsWidget({ onNav }) {
   );
 }
 
-// ─── CHECKLISTS ───────────────────────────────────────────────────────────────
-// Normalise une chaîne pour la recherche : minuscules + accents retirés
-// (ex: "Osmothérapie" et "osmotherapie" donnent le même résultat)
-function normSearch(str) {
-  return (str || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
-}
-
-// Vérifie que TOUS les mots de la requête apparaissent dans le texte (peu importe l'ordre
-// et la ponctuation autour). Insensible aux accents et à la casse.
-// Ex : matchSearch("Kétamine (low dose — analgésie)", "ketamine low dose") → true
 // ─── Prise en charge thérapeutique (module chargé à la demande) ───────────────
 const FichesScreenLazy = React.lazy(() => import("./fichesTherapeutiques.js").then(m => ({ default: m.FichesScreen })));
 // Liste légère des fiches pour la recherche de l'accueil (le module complet n'est chargé qu'à l'ouverture)
@@ -3061,6 +3059,175 @@ class FichesBoundary extends React.Component {
   }
 }
 
+
+// ── Validation des fiches « Prise en charge » (date, par qui, création / mise à jour) ──
+// Table Supabase fiches_validation (lecture : tous les comptes connectés ; écriture : admin).
+const FV_MOIS = ["janvier","février","mars","avril","mai","juin","juillet","août","septembre","octobre","novembre","décembre"];
+function fvDateLong(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso || "");
+  if (!m) return "";
+  const d = parseInt(m[3], 10);
+  return (d === 1 ? "1er" : d) + " " + FV_MOIS[parseInt(m[2], 10) - 1] + " " + m[1];
+}
+if (!window._fv) window._fv = { cache: {}, loaded: false, at: 0, subs: new Set() };
+async function fvReload() {
+  try {
+    const rows = await supaFetch("/fiches_validation?select=*");
+    const m = {};
+    (rows || []).forEach(r => { m[r.sheet_id] = r; });
+    window._fv.cache = m; window._fv.loaded = true; window._fv.at = Date.now();
+    window._fv.subs.forEach(f => f({ ...m }));
+  } catch (e) { console.error("[fiches_validation] lecture impossible :", e); }
+}
+function useFichesValidation() {
+  const [v, setV] = useState({ ...window._fv.cache });
+  useEffect(() => {
+    const f = (x) => setV(x);
+    window._fv.subs.add(f);
+    if (!window._fv.loaded || Date.now() - window._fv.at > 60000) fvReload();
+    return () => { window._fv.subs.delete(f); };
+  }, []);
+  return v;
+}
+// Enregistre (ou met à jour) la validation d'une fiche. Vérifie ensuite côté serveur que
+// l'écriture a bien eu lieu (une écriture refusée par les droits ne renvoie pas d'erreur).
+async function saveFicheValidation(sheetId, { valide_par, date_validation, type }) {
+  const body = { valide_par: (valide_par || "").trim(), date_validation, type, updated_at: new Date().toISOString() };
+  const exists = !!window._fv.cache[sheetId];
+  if (exists) await supaFetch("/fiches_validation?sheet_id=eq." + encodeURIComponent(sheetId), "PATCH", body, true);
+  else await supaFetch("/fiches_validation", "POST", { sheet_id: sheetId, ...body }, true);
+  await fvReload();
+  const r = window._fv.cache[sheetId];
+  if (!r || r.date_validation !== date_validation || (r.valide_par || "") !== body.valide_par || r.type !== type)
+    throw new Error("Enregistrement refusé (droits administrateur requis ?)");
+}
+async function removeFicheValidation(sheetId) {
+  await supaFetch("/fiches_validation?sheet_id=eq." + encodeURIComponent(sheetId), "DELETE", null, true);
+  await fvReload();
+  if (window._fv.cache[sheetId]) throw new Error("Suppression refusée (droits administrateur requis ?)");
+}
+function FichesRoute(props) {
+  const validations = useFichesValidation();
+  return <FichesScreenLazy {...props} validations={validations}/>;
+}
+
+// ── Éditeur : mise à jour de la validation des fiches Prise en charge ──
+function FichesValidationEditor({ onSaved }) {
+  const C = useC();
+  const { isAdmin } = useAuth();
+  const validations = useFichesValidation();
+  const [openId, setOpenId] = useState(null);
+  const [form, setForm] = useState({ type: "maj", date: "", par: "" });
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const today = () => { const d = new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); };
+  const lastPar = () => { try { return localStorage.getItem("fv_last_par") || ""; } catch (e) { return ""; } };
+  const inp = { width: "100%", boxSizing: "border-box", padding: "10px 12px", borderRadius: 10, border: `1.5px solid ${C.border}`, fontSize: 14, fontFamily: "inherit", background: C.white, color: C.text };
+  const lbl = { display: "block", fontSize: 12, fontWeight: 700, color: C.sub, margin: "12px 0 5px" };
+
+  function openEdit(f) {
+    const r = validations[f.id];
+    setErr("");
+    setForm(r ? { type: "maj", date: today(), par: r.valide_par || lastPar() } : { type: "creation", date: today(), par: lastPar() });
+    setOpenId(f.id);
+  }
+  async function save(f) {
+    if (!form.date) { setErr("Choisis une date."); return; }
+    if (!form.par.trim()) { setErr("Indique qui a validé la fiche."); return; }
+    setBusy(true); setErr("");
+    try {
+      await saveFicheValidation(f.id, { valide_par: form.par, date_validation: form.date, type: form.type });
+      try { localStorage.setItem("fv_last_par", form.par.trim()); } catch (e) {}
+      setOpenId(null);
+      onSaved && onSaved(`Validation enregistrée : ${f.titre}`);
+    } catch (e) { setErr(e.message || "Erreur d'enregistrement"); }
+    setBusy(false);
+  }
+  async function remove(f) {
+    if (!window.confirm(`Retirer la validation de « ${f.titre} » ? La fiche repassera en « Validation en attente ».`)) return;
+    setBusy(true); setErr("");
+    try { await removeFicheValidation(f.id); setOpenId(null); onSaved && onSaved("Validation retirée"); }
+    catch (e) { setErr(e.message || "Erreur"); }
+    setBusy(false);
+  }
+
+  return (
+    <div>
+      <div style={{fontSize:15, fontWeight:800, color:C.navy, marginBottom:4}}>🩺 Prise en charge thérapeutique</div>
+      <div style={{fontSize:12, color:C.sub, lineHeight:1.5, marginBottom:14}}>
+        Renseigne la date de validation et la personne qui a validé. Elles s'affichent sur la fiche, et la fiche apparaît dans « Dernières fiches ajoutées » de l'accueil (création ou mise à jour).
+      </div>
+      {!isAdmin && (
+        <div style={{background:"#FEF3C7", border:"1px solid #F59E0B", borderRadius:10, padding:"10px 12px", fontSize:12, color:"#92400E", marginBottom:12}}>
+          Lecture seule : seuls les administrateurs peuvent modifier la validation.
+        </div>
+      )}
+      {FICHES_INDEX.map(f => {
+        const r = validations[f.id];
+        const open = openId === f.id;
+        return (
+          <div key={f.id} style={{background:C.white, border:`1.5px solid ${open ? "#B42318" : C.border}`, borderLeft:`4px solid ${r ? "#16A34A" : "#F59E0B"}`, borderRadius:12, padding:"12px 14px", marginBottom:8}}>
+            <div style={{display:"flex", alignItems:"center", gap:10}}>
+              <span style={{fontSize:22}}>{f.icone || "🩺"}</span>
+              <div style={{flex:1, minWidth:0}}>
+                <div style={{fontSize:13, fontWeight:800, color:C.text}}>{f.titre}</div>
+                <div style={{fontSize:11, color:r ? "#166534" : "#92400E", marginTop:2, lineHeight:1.4}}>
+                  {r ? `${r.type === "creation" ? "Création" : "Mise à jour"} · validée le ${fvDateLong(r.date_validation)}${r.valide_par ? " par " + r.valide_par : ""}` : "Validation en attente"}
+                </div>
+              </div>
+              {isAdmin && !open && (
+                <button onClick={()=>openEdit(f)} style={{background:C.blueLight || "#EFF6FF", color:C.blue, border:"none", borderRadius:10, padding:"8px 12px", fontSize:12, fontWeight:800, cursor:"pointer"}}>
+                  {r ? "Modifier" : "Valider"}
+                </button>
+              )}
+            </div>
+            {open && (
+              <div style={{marginTop:6}}>
+                <label style={lbl}>Type</label>
+                <div style={{display:"flex", gap:8}}>
+                  {[["creation","Création"],["maj","Mise à jour"]].map(([v, l]) => (
+                    <button key={v} onClick={()=>setForm({...form, type:v})}
+                      style={{flex:1, padding:"10px 8px", borderRadius:10, cursor:"pointer", fontSize:13, fontWeight:800,
+                        border:`2px solid ${form.type===v ? "#B42318" : C.border}`, background:form.type===v ? "#FBE3E3" : C.white, color:form.type===v ? "#7A120B" : C.sub}}>
+                      {l}
+                    </button>
+                  ))}
+                </div>
+                <label style={lbl}>Date de validation</label>
+                <input type="date" style={inp} value={form.date} onChange={e=>setForm({...form, date:e.target.value})}/>
+                <label style={lbl}>Validé par</label>
+                <input style={inp} placeholder="Ex. : Dr Dupont, chef de service" value={form.par} onChange={e=>setForm({...form, par:e.target.value})}/>
+                {err && <div style={{marginTop:10, fontSize:12, fontWeight:700, color:"#B42318"}}>{err}</div>}
+                <div style={{display:"flex", gap:8, marginTop:14}}>
+                  <button disabled={busy} onClick={()=>save(f)} style={{flex:1, background:"#B42318", color:"#fff", border:"none", borderRadius:10, padding:"11px", fontSize:13, fontWeight:800, cursor:"pointer", opacity:busy?.6:1}}>
+                    {busy ? "Enregistrement…" : "Enregistrer"}
+                  </button>
+                  <button disabled={busy} onClick={()=>{ setOpenId(null); setErr(""); }} style={{background:C.white, color:C.sub, border:`1.5px solid ${C.border}`, borderRadius:10, padding:"11px 14px", fontSize:13, fontWeight:700, cursor:"pointer"}}>Annuler</button>
+                </div>
+                {r && (
+                  <button disabled={busy} onClick={()=>remove(f)} style={{marginTop:10, background:"none", border:"none", color:"#B42318", fontSize:12, fontWeight:700, cursor:"pointer", padding:0, textDecoration:"underline"}}>
+                    Retirer la validation (repasse en attente)
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+// ─── CHECKLISTS ───────────────────────────────────────────────────────────────
+// Normalise une chaîne pour la recherche : minuscules + accents retirés
+// (ex: "Osmothérapie" et "osmotherapie" donnent le même résultat)
+function normSearch(str) {
+  return (str || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+}
+
+// Vérifie que TOUS les mots de la requête apparaissent dans le texte (peu importe l'ordre
+// et la ponctuation autour). Insensible aux accents et à la casse.
+// Ex : matchSearch("Kétamine (low dose — analgésie)", "ketamine low dose") → true
 function matchSearch(haystack, query) {
   const h = normSearch(haystack);
   const words = normSearch(query).split(/\s+/).filter(Boolean);
@@ -8103,15 +8270,24 @@ function AdminScreenInner({ onNewItem, onBack }) {
   const cDraft = useDraftAutosave("admin_draft_contact", cForm, setCForm, false);
 
   // Les listes viennent du DataStore global
-  const customEcgs = store.ecgs;
-  const customImagerie = store.imagerie;
-  const customAgenda = store.agenda;
-  const customDivers = store.divers;
-  const customDilutions = store.dilutions;
-  const customGestes = store.gestes;
-  const customRetex = store.retex;
+  // Listes "ajoutés" : du plus récent (en haut) au plus ancien (en bas).
+  // Date de création si disponible, sinon l'id numérique (= horodatage de création côté app).
+  const recentKey = (x) => {
+    const t = Date.parse(x.created_at || x.createdAt || "");
+    if (!isNaN(t)) return t;
+    const n = Number(x.id);
+    return isFinite(n) ? n : 0;
+  };
+  const byRecent = (arr) => [...(arr || [])].sort((a, b) => recentKey(b) - recentKey(a));
+  const customEcgs = byRecent(store.ecgs);
+  const customImagerie = byRecent(store.imagerie);
+  const customAgenda = byRecent(store.agenda);
+  const customDivers = byRecent(store.divers);
+  const customDilutions = byRecent(store.dilutions);
+  const customGestes = byRecent(store.gestes);
+  const customRetex = byRecent(store.retex);
   const customContacts = store.contacts;
-  const customRecoflash = store.recoflash || [];
+  const customRecoflash = byRecent(store.recoflash);
 
   function showSaved(msg) { setSaved(msg); setTimeout(()=>setSaved(null), 2500); }
 
@@ -8349,6 +8525,7 @@ function AdminScreenInner({ onNewItem, onBack }) {
     { id:"agenda",    icon:"📅",  label:"Agenda",            color:"#1A73E8", bg:"#DBEAFE",  count: (store.agenda||[]).length },
     { id:"divers",    icon:"⚡",  label:"Divers",            color:"#1A3A5C", bg:"#EFF6FF",  count: (store.divers||[]).length },
     { id:"recoflash", icon:"📋",  label:"Reco Flash",        color:"#0891B2", bg:"#CFFAFE",  count: (store.recoflash||[]).length },
+    { id:"fiches",    icon:"🩺",  label:"Prise en charge",   color:"#B42318", bg:"#FBE3E3",  count: FICHES_INDEX.length },
     { id:"quiz",      icon:"🧠",  label:"Quiz",              color:"#6366F1", bg:"#EEF2FF",  count: (store.quizzes||[]).length },
     { id:"annuaire",  icon:"📒",  label:"Contacts",          color:"#1A3A5C", bg:"#F0FDF4",  count: (store.contacts||[]).length },
     { id:"pediaFiches", icon:"👶", label:"Fiches réflexes pédia", color:"#EC4899", bg:"#FCE7F3", count: 0 },
@@ -9203,6 +9380,8 @@ function AdminScreenInner({ onNewItem, onBack }) {
           )}
         </div>
       )}
+
+      {tab==="fiches" && <FichesValidationEditor onSaved={showSaved}/>}
 
       {tab==="recoflash" && (
         <div>
@@ -43308,7 +43487,7 @@ function AppInner() {
         {screen==="echo"       && <EchoScreen key={"echo-"+navVersion} onBack={goBack}/>}
         {screen==="annuaire"   && <AnnuaireScreen key={"annuaire-"+navVersion} deepLinkId={deepLink} onBack={goBack}/>}
         {screen==="admin"      && <AdminScreen onNewItem={pushNotif} onBack={goBack}/>}
-        {screen==="fiches"     && <FichesBoundary key={"fiches-"+navVersion+"-"+(deepLink||"")} onBack={goBack}><React.Suspense fallback={<div style={{padding:40, textAlign:"center", color:theme.sub, fontSize:13}}>Chargement des fiches…</div>}><FichesScreenLazy onBack={goBack} initialSheetId={typeof deepLink==="string"?deepLink:null}/></React.Suspense></FichesBoundary>}
+        {screen==="fiches"     && <FichesBoundary key={"fiches-"+navVersion+"-"+(deepLink||"")} onBack={goBack}><React.Suspense fallback={<div style={{padding:40, textAlign:"center", color:theme.sub, fontSize:13}}>Chargement des fiches…</div>}><FichesRoute onBack={goBack} initialSheetId={typeof deepLink==="string"?deepLink:null}/></React.Suspense></FichesBoundary>}
         {screen==="guide"      && <GuideScreen key={"guide-"+navVersion} onBack={goBack} onNav={navigate}/>}
       </div>
 
