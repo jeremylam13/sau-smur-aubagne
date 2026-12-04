@@ -80,6 +80,29 @@ function getDeviceId() {
 }
 
 // Conversion snake_case Supabase → camelCase app (champs spécifiques)
+// Date → millisecondes, robuste sur Safari/iOS (qui lit mal les dates Supabase à 6 décimales
+// type "2026-11-23T10:38:35.172010+00:00" et renvoie Invalid Date, ce qui casse les tris).
+function tsMs(v) {
+  if (v == null || v === "") return 0;
+  if (typeof v === "number") return v;
+  if (v instanceof Date) return v.getTime() || 0;
+  const str = String(v).trim();
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?)?\s*(Z|[+-]\d{2}(?::?\d{2})?)?$/.exec(str);
+  if (m) {
+    const ms = m[7] ? parseInt((m[7] + "00").slice(0, 3), 10) : 0;
+    let t = Date.UTC(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0), ms);
+    const z = m[8];
+    if (z && z !== "Z") {
+      const sign = z[0] === "-" ? -1 : 1;
+      const hh = parseInt(z.slice(1, 3), 10), mm = parseInt((z.slice(3).replace(":", "") || "0").padEnd(2, "0"), 10);
+      t -= sign * (hh * 60 + mm) * 60000;
+    }
+    return t;
+  }
+  const t = Date.parse(str);
+  return isNaN(t) ? 0 : t;
+}
+
 function rowToItem(table, row) {
   if (!row) return row;
   const r = { ...row };
@@ -259,8 +282,15 @@ function AuthProvider({ children }) {
   async function loadProfile(userId) {
     try {
       const rows = await supaFetch(`/profiles?id=eq.${userId}`, "GET");
-      setProfile(Array.isArray(rows) && rows[0] ? rows[0] : null);
+      const prof = Array.isArray(rows) && rows[0] ? rows[0] : null;
+      setProfile(prof);
+      if (prof) { try { localStorage.setItem("sau_auth_snapshot", JSON.stringify({ id: userId, profile: prof, ts: Date.now() })); } catch(_) {} }
     } catch (e) {
+      // Hors ligne / réseau instable : reprendre le dernier profil connu
+      try {
+        const snap = JSON.parse(localStorage.getItem("sau_auth_snapshot") || "null");
+        if (snap && snap.id === userId && snap.profile) { setProfile(snap.profile); return; }
+      } catch(_) {}
       console.error("Erreur chargement profil", e);
       setProfile(null);
     } finally {
@@ -271,13 +301,36 @@ function AuthProvider({ children }) {
   useEffect(() => {
     let active = true;
     // Récupère la session existante (persistée) au démarrage
-    supabaseAuth.auth.getSession().then(({ data }) => {
+    const restore = () => supabaseAuth.auth.getSession().then(({ data }) => {
       if (!active) return;
-      _currentAccessToken = data.session?.access_token || null;
-      setSession(data.session || null);
-      if (data.session) loadProfile(data.session.user.id);
-      else setLoading(false);
-    });
+      if (!data.session) {
+        // Pas de session exploitable : si on est hors ligne et qu'un utilisateur était connecté
+        // (jamais déconnecté volontairement), on le laisse entrer avec son profil mis en cache.
+        let snap = null;
+        try { snap = JSON.parse(localStorage.getItem("sau_auth_snapshot") || "null"); } catch(_) {}
+        if (snap?.id && snap.profile && !navigator.onLine) {
+          _currentAccessToken = null;
+          setSession({ user: { id: snap.id, email: snap.profile.email }, access_token: null, offline: true });
+          setProfile(snap.profile);
+          setLoading(false);
+          return;
+        }
+        _currentAccessToken = null;
+        setSession(null); setLoading(false);
+        return;
+      }
+      _currentAccessToken = data.session.access_token || null;
+      setSession(data.session);
+      loadProfile(data.session.user.id);
+    }).catch(() => { if (active) { setSession(null); setLoading(false); } });
+    restore();
+    // Retour du réseau : retrouver une vraie session (jeton rafraîchi)
+    const onBack = () => { supabaseAuth.auth.getSession().then(({ data }) => {
+      if (!active || !data.session) return;
+      _currentAccessToken = data.session.access_token || null;
+      setSession(data.session); loadProfile(data.session.user.id);
+    }).catch(()=>{}); };
+    window.addEventListener("online", onBack);
     // Écoute les changements de session (login, logout, refresh de token)
     const { data: sub } = supabaseAuth.auth.onAuthStateChange((_event, newSession) => {
       if (!active) return;
@@ -286,7 +339,7 @@ function AuthProvider({ children }) {
       if (newSession) loadProfile(newSession.user.id);
       else { setProfile(null); setLoading(false); }
     });
-    return () => { active = false; sub?.subscription?.unsubscribe(); };
+    return () => { active = false; window.removeEventListener("online", onBack); sub?.subscription?.unsubscribe(); };
   }, []);
 
   async function signIn(email, password) {
@@ -297,7 +350,8 @@ function AuthProvider({ children }) {
   }
 
   async function signOut() {
-    await supabaseAuth.auth.signOut();
+    try { localStorage.removeItem("sau_auth_snapshot"); } catch(_) {}
+    await supabaseAuth.auth.signOut().catch(()=>{});
     _currentAccessToken = null; // immédiat, sans attendre l'événement onAuthStateChange
     setSession(null);
     setProfile(null);
@@ -1078,6 +1132,12 @@ function DataProvider({ children }) {
   });
 
   React.useEffect(() => { loadAll(); }, []);
+  // Retour du réseau : rafraîchir si on affichait des données en cache
+  React.useEffect(() => {
+    const onOnline = () => { setTimeout(() => { loadAll(); }, 1500); };
+    window.addEventListener("online", onOnline);
+    return () => window.removeEventListener("online", onOnline);
+  }, []);
 
   async function loadFiles(items, fileFields) {
     for (const item of items) {
@@ -1218,98 +1278,85 @@ function DataProvider({ children }) {
       if (!raw) return null;
       const data = JSON.parse(raw);
       const age = Date.now() - (data.ts || 0);
-      if (age > 7 * 24 * 3600 * 1000) return null;
+      if (age > 120 * 24 * 3600 * 1000) return null;
       return data;
     } catch(e) { return null; }
   }
 
+  async function rehydrateImages(cache) {
+    for (const key of ["gestes", "dilutions", "ecgs", "imagerie", "divers"]) {
+      if (!cache[key]) continue;
+      cache[key] = await Promise.all(cache[key].map(async item => {
+        const copy = { ...item };
+        for (const f of ["image", "schema", "photo"]) {
+          const urlF = f + "Url", dataF = f + "Data";
+          if (copy[urlF] && !copy[dataF]) copy[dataF] = await idbGet(copy[urlF]) || null;
+        }
+        if (copy.medias?.length) {
+          copy.medias = await Promise.all(copy.medias.map(async m => {
+            if (!m.url || m.data || m.isVideo) return m;
+            const data = await idbGet(m.url);
+            return data ? { ...m, data } : m;
+          }));
+        }
+        return copy;
+      }));
+    }
+    return cache;
+  }
+
   async function loadAll() {
     const next = { loaded: false };
-    const isOnline = navigator.onLine;
+    const cache = loadOfflineCache();
 
-    // Si hors ligne → charger depuis le cache localStorage + images depuis IndexedDB
-    if (!isOnline) {
-      const cache = loadOfflineCache();
-      if (cache) {
-        // Réinjecter les images depuis IndexedDB
-        for (const key of ["gestes", "dilutions", "ecgs", "imagerie", "divers"]) {
-          if (cache[key]) {
-            cache[key] = await Promise.all(cache[key].map(async item => {
-              const copy = { ...item };
-              for (const f of ["image", "schema", "photo"]) {
-                const urlF = f + "Url";
-                const dataF = f + "Data";
-                if (copy[urlF] && !copy[dataF]) {
-                  copy[dataF] = await idbGet(copy[urlF]) || null;
-                }
-              }
-              if (copy.medias?.length) {
-                copy.medias = await Promise.all(copy.medias.map(async m => {
-                  if (!m.url || m.data || m.isVideo) return m;
-                  const data = await idbGet(m.url);
-                  return data ? { ...m, data } : m;
-                }));
-              }
-              return copy;
-            }));
-          }
-        }
-        Object.assign(next, cache);
-        next.loaded = true;
-        next.fromCache = true;
-        setStore(next);
-        return;
-      }
+    // Hors ligne déclaré → cache direct
+    if (!navigator.onLine && cache) {
+      await rehydrateImages(cache);
+      Object.assign(next, cache);
+      next.loaded = true; next.fromCache = true;
+      setStore(next);
+      return;
     }
 
-    const re = await safeGet("admin_ecgs");
-    next.ecgs = re ? await loadFiles(JSON.parse(re.value), ["image"]) : [];
+    // En ligne (ou réseau instable) : chaque table qui échoue retombe sur son cache
+    const failed = [];
+    const ld = async (storeKey, rawKey, fields, parse) => {
+      const r = await safeGet(rawKey);
+      if (!r) { failed.push(storeKey); next[storeKey] = cache?.[storeKey] || []; return; }
+      const arr = JSON.parse(r.value);
+      next[storeKey] = fields ? await loadFiles(arr, fields) : arr;
+    };
+    await ld("ecgs", "admin_ecgs", ["image"]);
+    await ld("imagerie", "admin_imagerie", ["image"]);
+    await ld("agenda", "admin_agenda", ["image"]);
+    await ld("divers", "admin_divers", ["image"]);
+    await ld("dilutions", "admin_dilutions", ["schema", "photo"]);
+    await ld("gestes", "admin_gestes", ["image"]);
 
-    const ri = await safeGet("admin_imagerie");
-    next.imagerie = ri ? await loadFiles(JSON.parse(ri.value), ["image"]) : [];
-
-    const ra = await safeGet("admin_agenda");
-    next.agenda = ra ? await loadFiles(JSON.parse(ra.value), ["image"]) : [];
-
-    const rd = await safeGet("admin_divers");
-    next.divers = rd ? await loadFiles(JSON.parse(rd.value), ["image"]) : [];
-
-    const rdil = await safeGet("admin_dilutions");
-    next.dilutions = rdil ? await loadFiles(JSON.parse(rdil.value), ["schema", "photo"]) : [];
-
-    const rg = await safeGet("admin_gestes");
-    next.gestes = rg ? await loadFiles(JSON.parse(rg.value), ["image"]) : [];
-
-    // RETEX/Cas — chargé depuis Supabase (source de vérité), pas depuis le cache local
     try {
       const rawRetex = await supaFetch("/retex?order=ts.desc");
       next.retex = Array.isArray(rawRetex) ? rawRetex.map(r => rowToItem("retex", r)) : [];
-    } catch(e) { next.retex = []; }
+    } catch(e) { failed.push("retex"); next.retex = cache?.retex || []; }
 
-    const rc = await safeGet("admin_contacts");
-    next.contacts = rc ? JSON.parse(rc.value) : [];
+    await ld("contacts", "admin_contacts");
+    await ld("recoflash", "admin_recoflash");
+    await ld("quizzes", "admin_quizzes");
 
-    const rrf = await safeGet("admin_recoflash");
-    next.recoflash = rrf ? JSON.parse(rrf.value) : [];
+    try { next.sondages = await supaFetch("/sondages?order=created_at.desc"); }
+    catch(e) { failed.push("sondages"); next.sondages = cache?.sondages || []; }
+    try { next.pediaFiches = await supaFetch("/pedia_fiches?order=created_at.desc"); }
+    catch(e) { failed.push("pediaFiches"); next.pediaFiches = cache?.pediaFiches || []; }
 
-    const rq = await safeGet("admin_quizzes");
-    next.quizzes = rq ? JSON.parse(rq.value) : [];
-
-    // Sondages — cache pour hors ligne
-    try { next.sondages = await supaFetch("/sondages?order=created_at.desc"); } catch(e) { next.sondages = []; }
-
-    // Fiches réflexes pédiatriques — cache pour hors ligne
-    try { next.pediaFiches = await supaFetch("/pedia_fiches?order=created_at.desc"); } catch(e) { next.pediaFiches = []; }
-
-    // Médicaments pédiatriques — données codées en dur dans l'app (PEDIA_MEDICAMENTS_DATA), pas besoin de cache
+    // Rattacher les images déjà en cache aux tables retombées sur le cache
+    if (failed.length) await rehydrateImages(next);
 
     next.loaded = true;
+    if (failed.length) next.fromCache = true;
     setStore(next);
 
-    // Sauvegarder en cache offline (données textuelles)
-    saveOfflineCache(next);
+    // Ne JAMAIS écraser un cache valide par un chargement partiel
+    if (!failed.length) saveOfflineCache(next);
 
-    // Mise en cache des images en arrière-plan — priorité Gestes + Dilutions
     (async () => {
       try {
         const [g, d, e, i] = await Promise.all([
@@ -2982,7 +3029,7 @@ function DerniersAjoutsWidget({ onNav }) {
       all.push({ title: f.titre, module: "Prise en charge · " + (r.type === "creation" ? "Création" : "Mise à jour"),
         icon: "🩺", color: "#B42318", bg: "#FBE3E3", nav: "fiches", id: f.id, ts: r.updated_at });
     });
-    return all.sort((a,b) => new Date(b.ts) - new Date(a.ts)).slice(0, 5);
+    return all.sort((a,b) => tsMs(b.ts) - tsMs(a.ts)).slice(0, 5);
   }, [store, fv]);
 
   if (!derniers.length) return null;
@@ -3023,7 +3070,7 @@ function DerniersAjoutsWidget({ onNav }) {
                   {item.module}
                 </span>
                 <span style={{fontSize:10, color:C.sub}}>
-                  {new Date(item.ts).toLocaleDateString("fr-FR",{day:"2-digit",month:"short"})}
+                  {new Date(tsMs(item.ts)).toLocaleDateString("fr-FR",{day:"2-digit",month:"short"})}
                 </span>
               </div>
             </div>
@@ -5879,8 +5926,8 @@ function RetexScreen({ deepLinkId, onBack, pushNotif, onNav }) {
   const { store, addRetexItem, removeRetexItem, updateRetex, addRetexComment, toggleRetexReaction } = useData();
   const items = [...(store.retex||[])].sort((a,b)=>{
     // Trier par ordre de publication : le plus récent en premier
-    const ta = a.ts || (a.created_at ? new Date(a.created_at).getTime() : 0);
-    const tb = b.ts || (b.created_at ? new Date(b.created_at).getTime() : 0);
+    const ta = a.ts || tsMs(a.created_at);
+    const tb = b.ts || tsMs(b.created_at);
     return tb - ta;
   });
   const [selected, setSelected] = useState(null);
@@ -6285,8 +6332,8 @@ function ECGScreen({ deepLinkId, onBack }) {
   const { markVu, isVu } = useVus("ecg");
 
   const ecgs = [...ECGS, ...store.ecgs].sort((a,b)=>{
-    const ta = a.created_at ? new Date(a.created_at) : new Date(0);
-    const tb = b.created_at ? new Date(b.created_at) : new Date(0);
+    const ta = tsMs(a.created_at);
+    const tb = tsMs(b.created_at);
     return tb - ta;
   });
 
@@ -6480,8 +6527,8 @@ function IconoScreen({ deepLinkId, onBack }) {
   const { markVu, isVu } = useVus("imagerie");
 
   const allCases = [...ICONO, ...store.imagerie].sort((a,b)=>{
-    const ta = a.created_at ? new Date(a.created_at) : new Date(0);
-    const tb = b.created_at ? new Date(b.created_at) : new Date(0);
+    const ta = tsMs(a.created_at);
+    const tb = tsMs(b.created_at);
     return tb - ta;
   });
 
@@ -8273,8 +8320,8 @@ function AdminScreenInner({ onNewItem, onBack }) {
   // Listes "ajoutés" : du plus récent (en haut) au plus ancien (en bas).
   // Date de création si disponible, sinon l'id numérique (= horodatage de création côté app).
   const recentKey = (x) => {
-    const t = Date.parse(x.created_at || x.createdAt || "");
-    if (!isNaN(t)) return t;
+    const t = tsMs(x.created_at || x.createdAt || "");
+    if (t) return t;
     const n = Number(x.id);
     return isFinite(n) ? n : 0;
   };
@@ -8569,7 +8616,7 @@ function AdminScreenInner({ onNewItem, onBack }) {
               ...(store.contacts||[]).map(x=>({ title:`${x.nom||""} ${x.prenom||""}`.trim()||"Contact", module:"Contacts", icon:"📒", color:"#1A3A5C", bg:"#F0FDF4", id:"annuaire", ts:x.created_at })),
             ]
             .filter(x => x.ts)
-            .sort((a,b) => new Date(b.ts) - new Date(a.ts))
+            .sort((a,b) => tsMs(b.ts) - tsMs(a.ts))
             .slice(0,3);
 
             if (!all.length) return null;
@@ -33319,10 +33366,10 @@ const CALC_ADULTE_MEDICAMENTS = [
   {
     id:"ketamine_isr", cat:"isr", groupe:"Hypnotique ISR",
     nom:"Kétamine", amp:"250 mg / 5 mL", preparation:"Prélever 1 ampoule pure (250 mg/5 mL soit 50 mg/mL).", concentration:50, unite:"mg",
-    doseMin:2, doseMax:3,
+    doseMin:1, doseMax:2,
     voie:"IVD",
     indication:"Induction séquence rapide, en particulier chez le patient instable ou asthmatique (bronchodilatateur).",
-    remarques:"2 à 3 mg/kg. Dissociatif. Maintien des réflexes. Bronchodilatateur.",
+    remarques:"1 à 2 mg/kg. Dissociatif. Maintien des réflexes. Bronchodilatateur.",
     color:"#0891B2",
   },
   {
@@ -43229,6 +43276,12 @@ function AppInner() {
     window.addEventListener("online",  on);
     window.addEventListener("offline", off);
     return () => { window.removeEventListener("online", on); window.removeEventListener("offline", off); };
+  }, []);
+
+  // Préchargement discret des fiches thérapeutiques (mises en cache par le service worker → dispo hors ligne)
+  React.useEffect(() => {
+    const t = setTimeout(() => { if (navigator.onLine) import("./fichesTherapeutiques.js").catch(() => {}); }, 6000);
+    return () => clearTimeout(t);
   }, []);
 
   // Enregistrement du Service Worker
